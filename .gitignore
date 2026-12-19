@@ -29,6 +29,12 @@ go.work.sum
 # env file
 .env
 
+# Built binary
+/sony-wifi-tools
+
+# Local photo dumps
+/photos/
+
 # Editor/IDE
 # .idea/
 # .vscode/

@@ -3,7 +3,10 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/joho/godotenv"
 )
 
 func TestLoadPrecedence(t *testing.T) {
@@ -52,5 +55,56 @@ func TestLoadPrecedence(t *testing.T) {
 	}
 	if cfg.ConfigPath != explicit {
 		t.Fatalf("config path=%q", cfg.ConfigPath)
+	}
+}
+
+func TestInitAndSet(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path, err := Init()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Init(); err == nil {
+		t.Fatal("init must not overwrite an existing config")
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("file mode: %v %v", info, err)
+	}
+	initial, err := godotenv.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{EnvHost, EnvUser, EnvPassword, EnvFingerprint} {
+		if value, ok := initial[key]; !ok || value != "" {
+			t.Fatalf("initial %s = %q, present %t", key, value, ok)
+		}
+	}
+	if len(initial) != 4 {
+		t.Fatalf("unexpected initial config: %#v", initial)
+	}
+	if err := os.WriteFile(path, []byte("# keep this comment\nOTHER=existing\nSONY_CAMERA_USER=old\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"00123", "a b=$value#\\\"", "single'quote", ""} {
+		if err := Set(EnvPassword, v); err != nil {
+			t.Fatalf("value %q: %v", v, err)
+		}
+		values, err := godotenv.Read(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if values[EnvPassword] != v || values["OTHER"] != "existing" || values[EnvUser] != "old" {
+			t.Fatalf("unexpected values: %#v", values)
+		}
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(contents), "# keep this comment") {
+		t.Fatal("comment lost")
+	}
+	if err := Set("BAD KEY", "x"); err == nil {
+		t.Fatal("expected invalid key error")
 	}
 }

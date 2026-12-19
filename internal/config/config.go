@@ -5,9 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
+
+var validKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 const (
 	EnvHost        = "SONY_CAMERA_HOST"
@@ -33,6 +37,105 @@ func DefaultPath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, ".config", "sony-wifi-tools", "config"), nil
+}
+
+// Init creates the default config with empty connection settings.
+func Init() (string, error) {
+	path, err := DefaultPath()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return "", fmt.Errorf("create config directory: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", fmt.Errorf("create config %s: %w", path, err)
+	}
+	if _, err := fmt.Fprintf(f, "%s=\n%s=\n%s=\n%s=\n", EnvHost, EnvUser, EnvPassword, EnvFingerprint); err != nil {
+		f.Close()
+		os.Remove(path)
+		return "", fmt.Errorf("write config: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(path)
+		return "", fmt.Errorf("close config: %w", err)
+	}
+	return path, nil
+}
+
+// Set updates a dotenv property while preserving other entries and comments.
+func Set(key, value string) error {
+	if !validKey.MatchString(key) {
+		return fmt.Errorf("invalid config key %q", key)
+	}
+	if strings.ContainsAny(value, "\r\n") {
+		return fmt.Errorf("config values must be on one line")
+	}
+	path, err := DefaultPath()
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read home config (run config init first): %w", err)
+	}
+	before, err := godotenv.Unmarshal(string(data))
+	if err != nil {
+		return fmt.Errorf("parse home config: %w", err)
+	}
+	// Marshal a single non-numeric value using dotenv escaping; numeric strings
+	// are quoted explicitly to preserve leading zeroes.
+	encoded, err := godotenv.Marshal(map[string]string{key: "x" + value})
+	if err != nil {
+		return err
+	}
+	encoded = strings.Replace(encoded, `="x`, `="`, 1)
+	if !strings.Contains(value, "'") && !strings.HasSuffix(value, `\`) {
+		encoded = key + "='" + value + "'"
+	}
+	assignment := regexp.MustCompile(`^\s*(?:export\s+)?` + regexp.QuoteMeta(key) + `\s*[:=]`)
+	lines := strings.Split(string(data), "\n")
+	var kept []string
+	for _, line := range lines {
+		if !assignment.MatchString(line) {
+			kept = append(kept, line)
+		}
+	}
+	updated := strings.TrimRight(strings.Join(kept, "\n"), "\n")
+	if updated != "" {
+		updated += "\n"
+	}
+	updated += encoded + "\n"
+	after, err := godotenv.Unmarshal(updated)
+	if err != nil {
+		return fmt.Errorf("cannot safely update config: %w", err)
+	}
+	before[key] = value
+	if len(before) != len(after) {
+		return fmt.Errorf("cannot safely update config: other properties would change")
+	}
+	for k, v := range before {
+		if after[k] != v {
+			return fmt.Errorf("cannot safely update config: property %s would change", k)
+		}
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.WriteString(updated); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("save home config: %w", err)
+	}
+	return nil
 }
 
 // Load merges config files in ascending precedence and falls back to the

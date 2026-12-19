@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -19,6 +20,9 @@ import (
 	"github.com/musukvl/sony-wifi-tools/internal/naming"
 )
 
+// Set at build time with -ldflags '-X main.version=...'.
+var version = "dev"
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		if err == flag.ErrHelp {
@@ -31,19 +35,42 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: sony-wifi-tools <list|dump> [flags]\n\nSee sony-wifi-tools help")
+		return fmt.Errorf("usage: sony-wifi-tools <list|dump|config|set|check-connection|version> [flags]\n\nSee sony-wifi-tools help")
 	}
 	switch args[0] {
 	case "list":
 		return cmdList(args[1:])
 	case "dump":
 		return cmdDump(args[1:])
+	case "version", "--version", "-version":
+		if len(args) != 1 {
+			return fmt.Errorf("version takes no arguments")
+		}
+		v := version
+		if v == "dev" {
+			if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+				v = info.Main.Version
+			}
+		}
+		fmt.Println(v)
+		return nil
+	case "config":
+		return cmdConfig(args[1:])
+	case "set":
+		return cmdConfigSet(args[1:])
+	case "check-connection":
+		return cmdCheckConnection(args[1:])
 	case "-h", "-help", "--help", "help":
 		fmt.Println(`sony-wifi-tools — list and dump stills from a Sony camera over Wi-Fi
 
 Usage:
   sony-wifi-tools list [flags]
   sony-wifi-tools dump <dest> [-r] [flags]
+  sony-wifi-tools version | --version
+  sony-wifi-tools config init
+  sony-wifi-tools config set KEY=VALUE
+  sony-wifi-tools set KEY=VALUE
+  sony-wifi-tools check-connection [flags]
 
 Config (dotenv), highest priority first among files:
   --config / SONY_WIFI_TOOLS_CONFIG
@@ -55,8 +82,55 @@ Keys: SONY_CAMERA_HOST, SONY_CAMERA_USER, SONY_CAMERA_PASSWORD, SONY_CAMERA_FING
 chmod 600 ~/.config/sony-wifi-tools/config`)
 		return nil
 	default:
-		return fmt.Errorf("unknown command %q (want list or dump)", args[0])
+		return fmt.Errorf("unknown command %q (see sony-wifi-tools help)", args[0])
 	}
+}
+
+func cmdConfig(args []string) error {
+	if len(args) == 1 && args[0] == "init" {
+		path, err := config.Init()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Created %s\n", path)
+		return nil
+	}
+	if len(args) > 0 && args[0] == "set" {
+		return cmdConfigSet(args[1:])
+	}
+	return fmt.Errorf("usage: sony-wifi-tools config init | config set KEY=VALUE")
+}
+
+func cmdConfigSet(args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: sony-wifi-tools config set KEY=VALUE")
+	}
+	key, value, ok := strings.Cut(args[0], "=")
+	if !ok {
+		return fmt.Errorf("expected KEY=VALUE")
+	}
+	if err := config.Set(key, value); err != nil {
+		return err
+	}
+	fmt.Printf("Updated %s in home config.\n", key)
+	return nil
+}
+
+func cmdCheckConnection(args []string) error {
+	s := newShared("check-connection")
+	if err := s.fs.Parse(args); err != nil {
+		return err
+	}
+	if s.fs.NArg() != 0 {
+		return fmt.Errorf("check-connection takes no positional arguments")
+	}
+	c, _, err := s.dial()
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	fmt.Println("Camera connection and Sony handshake succeeded.")
+	return nil
 }
 
 type shared struct {

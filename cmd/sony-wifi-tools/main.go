@@ -1,4 +1,4 @@
-// Command sony-wifi-tools lists and dumps photos from a Sony camera over Wi-Fi.
+// Command sony-wifi-tools lists, downloads, and removes photos from a Sony camera over Wi-Fi.
 package main
 
 import (
@@ -35,13 +35,15 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: sony-wifi-tools <list|dump|config|set|check-connection|version> [flags]\n\nSee sony-wifi-tools help")
+		return fmt.Errorf("usage: sony-wifi-tools <list|download|remove|config|set|check-connection|version> [flags]\n\nSee sony-wifi-tools help")
 	}
 	switch args[0] {
 	case "list":
 		return cmdList(args[1:])
-	case "dump":
-		return cmdDump(args[1:])
+	case "remove":
+		return cmdRemove(args[1:])
+	case "download":
+		return cmdDownload(args[1:])
 	case "version", "--version", "-version":
 		if len(args) != 1 {
 			return fmt.Errorf("version takes no arguments")
@@ -61,11 +63,14 @@ func run(args []string) error {
 	case "check-connection":
 		return cmdCheckConnection(args[1:])
 	case "-h", "-help", "--help", "help":
-		fmt.Println(`sony-wifi-tools — list and dump stills from a Sony camera over Wi-Fi
+		fmt.Println(`sony-wifi-tools — list, download, and remove stills from a Sony camera over Wi-Fi
 
 Usage:
   sony-wifi-tools list [flags]
-  sony-wifi-tools dump <dest> [-r] [flags]
+  sony-wifi-tools download <dest> [flags]
+  sony-wifi-tools remove <camera-path|filename> [--dry-run] [flags]
+  sony-wifi-tools remove --all [--dry-run] [flags]
+    Removal deletes whole shots, including RAW+JPEG pairs.
   sony-wifi-tools version | --version
   sony-wifi-tools config init
   sony-wifi-tools config set KEY=VALUE
@@ -184,13 +189,14 @@ func (s *shared) dial() (*camera.Conn, uint32, error) {
 	return conn, uint32(s.slot), nil
 }
 
-// reorderArgs moves flags before positionals so `dump DEST -r` works with
+// reorderArgs moves flags before positionals so `download DEST -slot 2` works with
 // the standard library flag parser (which stops at the first non-flag).
 func reorderArgs(args []string, valueFlags map[string]bool) []string {
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
+			flags = append(flags, "--")
 			pos = append(pos, args[i+1:]...)
 			break
 		}
@@ -265,17 +271,15 @@ func printList(contents []ptpip.SonyContent) error {
 	return w.Flush()
 }
 
-func cmdDump(args []string) error {
-	s := newShared("dump")
-	var remove bool
-	s.fs.BoolVar(&remove, "r", false, "delete each shot from the camera after all its stills are size-verified locally")
+func cmdDownload(args []string) error {
+	s := newShared("download")
 	if err := s.fs.Parse(reorderArgs(args, map[string]bool{
 		"host": true, "user": true, "fingerprint": true, "slot": true, "config": true,
 	})); err != nil {
 		return err
 	}
 	if s.fs.NArg() != 1 {
-		return fmt.Errorf("usage: sony-wifi-tools dump <dest> [flags]")
+		return fmt.Errorf("usage: sony-wifi-tools download <dest> [flags]")
 	}
 	dest := s.fs.Arg(0)
 	conn, slot, err := s.dial()
@@ -288,14 +292,10 @@ func cmdDump(args []string) error {
 	if err != nil {
 		return fmt.Errorf("list card slot %d: %w", slot, err)
 	}
-	res, err := dump.Run(ctx, conn, contents, dump.Options{Dest: dest, Slot: slot, Remove: remove})
+	res, err := dump.Run(ctx, conn, contents, dump.Options{Dest: dest, Slot: slot})
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Downloaded %d; skipped %d", res.Downloaded, res.Skipped)
-	if remove {
-		fmt.Printf("; deleted %d shots; left %d on camera", res.Deleted, res.DeleteSkip)
-	}
-	fmt.Println(".")
+	fmt.Printf("Downloaded %d; skipped %d.\n", res.Downloaded, res.Skipped)
 	return nil
 }

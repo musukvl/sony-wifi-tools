@@ -16,19 +16,16 @@ import (
 	"github.com/musukvl/sony-wifi-tools/internal/xmp"
 )
 
-// Result summarises a dump run.
+// Result summarises a download.
 type Result struct {
 	Downloaded int
 	Skipped    int
-	Deleted    int
-	DeleteSkip int
 }
 
-// Options controls dump behaviour.
+// Options controls download behaviour.
 type Options struct {
-	Dest   string
-	Slot   uint32
-	Remove bool
+	Dest string
+	Slot uint32
 }
 
 // contentDate picks the wall-clock date for folder naming.
@@ -57,7 +54,7 @@ func PrefixFor(c ptpip.SonyContent) string {
 	return naming.LocalDirPrefix(dirNumber(c), contentDate(c))
 }
 
-// Run dumps stills from contents into dest.
+// Run downloads stills from contents into dest.
 func Run(ctx context.Context, conn *camera.Conn, contents []ptpip.SonyContent, opt Options) (Result, error) {
 	var res Result
 	if err := os.MkdirAll(opt.Dest, 0755); err != nil {
@@ -78,7 +75,6 @@ func Run(ctx context.Context, conn *camera.Conn, contents []ptpip.SonyContent, o
 			return res, fmt.Errorf("create %s: %w", destDir, err)
 		}
 
-		allOK := true
 		for _, f := range stills {
 			status, err := ensureFile(ctx, conn, opt.Slot, content, f, destDir)
 			if err != nil {
@@ -89,31 +85,8 @@ func Run(ctx context.Context, conn *camera.Conn, contents []ptpip.SonyContent, o
 				res.Downloaded++
 			case fileSkipped:
 				res.Skipped++
-			case fileFailed:
-				allOK = false
-			}
-			ok, err := verify.LocalSizeOK(filepath.Join(destDir, naming.OriginalFileName(f.Path)), f.Size)
-			if err != nil {
-				return res, err
-			}
-			if !ok {
-				allOK = false
 			}
 		}
-
-		if !opt.Remove {
-			continue
-		}
-		if !allOK {
-			fmt.Printf("Not deleting content %d: not all stills verified locally\n", content.ID)
-			res.DeleteSkip++
-			continue
-		}
-		fmt.Printf("Deleting content %d from camera (%d stills verified)\n", content.ID, len(stills))
-		if err := conn.DeleteContent(ctx, opt.Slot, content.ID); err != nil {
-			return res, fmt.Errorf("delete content %d: %w", content.ID, err)
-		}
-		res.Deleted++
 	}
 	return res, nil
 }
@@ -145,7 +118,7 @@ func ensureFile(ctx context.Context, conn *camera.Conn, slot uint32, content ptp
 		return fileFailed, fmt.Errorf("check %s: %w", dest, err)
 	}
 	if ok {
-		if err := writeXMP(dest, content, f); err != nil {
+		if err := ensureSidecar(dest, content, f); err != nil {
 			return fileFailed, err
 		}
 		fmt.Printf("Skipping existing %s\n", dest)
@@ -196,4 +169,17 @@ func writeXMP(dest string, content ptpip.SonyContent, f ptpip.SonyContentFile) e
 		FileID:       f.ID,
 		SyncedAt:     time.Now().UTC(),
 	})
+}
+
+// ensureSidecar writes provenance only when a skipped file has no sidecar yet.
+func ensureSidecar(dest string, content ptpip.SonyContent, f ptpip.SonyContentFile) error {
+	sidecar := xmp.PathFor(dest)
+	_, err := os.Stat(sidecar)
+	if err == nil {
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return fmt.Errorf("check %s: %w", sidecar, err)
+	}
+	return writeXMP(dest, content, f)
 }
